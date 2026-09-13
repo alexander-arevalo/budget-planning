@@ -313,6 +313,102 @@ defmodule BudgetPlanningAppWeb.CoreComponents do
   end
 
   @doc """
+  Renders a badge for a transaction's type (income/expense). Shared between
+  the transactions ledger and the dashboard's date-selection panel.
+  """
+  attr :type, :any, required: true, doc: "the transaction type, e.g. :income or \"expense\""
+
+  def transaction_type_badge(assigns) do
+    assigns = assign(assigns, :color_var, badge_color_var(assigns.type))
+
+    ~H"""
+    <span
+      class="badge"
+      style={"color: var(#{@color_var}); background-color: color-mix(in oklab, var(#{@color_var}) 8%, var(--color-base-100)); border-color: color-mix(in oklab, var(#{@color_var}) 10%, var(--color-base-100))"}
+    >
+      {@type}
+    </span>
+    """
+  end
+
+  # Matches daisyUI's own .badge-soft formula (8%/10% color-mix into
+  # --color-base-100) exactly, just pointed at --color-income/--color-expense
+  # instead of daisyUI's --badge-color, so these two badges are on the same
+  # customizable tokens as the rest of the income/expense UI.
+  defp badge_color_var(type) do
+    if to_string(type) == "income", do: "--color-income", else: "--color-expense"
+  end
+
+  @doc """
+  Formats a `Decimal` as a money string with thousands separators and
+  exactly 2 decimal places, e.g. `Decimal.new("1234.5")` -> `"1,234.50"`.
+  Shared across the Dashboard, Transactions, and Savings pages so a given
+  amount reads the same everywhere instead of each page rolling its own
+  (previously: Dashboard added commas, Transactions and Savings didn't).
+  """
+  def format_money(decimal) do
+    decimal
+    |> Decimal.round(2)
+    |> Decimal.to_string(:normal)
+    |> then(fn str ->
+      [whole, cents] = String.split(str <> ".00", ".") |> Enum.take(2)
+
+      whole
+      |> String.to_integer()
+      |> Integer.to_charlist()
+      |> Enum.reverse()
+      |> Enum.chunk_every(3)
+      |> Enum.map(&Enum.reverse/1)
+      |> Enum.reverse()
+      |> Enum.map(&to_string/1)
+      |> Enum.join(",")
+      |> Kernel.<>("." <> String.pad_trailing(String.slice(cents, 0, 2), 2, "0"))
+    end)
+  end
+
+  @doc """
+  Renders a themed confirmation modal, replacing the browser's native
+  `data-confirm` popup (which can't be styled and looks jarring next to the
+  rest of the UI). The caller owns the visibility state — pass `show` as
+  whatever assign tracks "is there a pending delete" (e.g. a record id or
+  nil) — and this only renders the dialog while that's truthy. `confirm_event`
+  fires with `confirm_value` as its `id` param when the destructive action is
+  actually confirmed; `cancel_event` fires on Cancel or clicking the backdrop.
+  """
+  attr :show, :any, required: true
+  attr :title, :string, default: "Are you sure?"
+  attr :confirm_event, :string, required: true
+  attr :confirm_value, :any, default: nil
+  attr :confirm_label, :string, default: "Delete"
+  attr :cancel_event, :string, required: true
+  slot :inner_block, required: true
+
+  def confirm_modal(assigns) do
+    ~H"""
+    <div :if={@show} class="modal modal-open">
+      <div class="modal-box">
+        <h3 class="font-bold text-lg">{@title}</h3>
+        <p class="py-2 text-sm opacity-80">{render_slot(@inner_block)}</p>
+        <div class="modal-action">
+          <button type="button" class="btn btn-ghost" phx-click={@cancel_event}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="btn btn-error"
+            phx-click={@confirm_event}
+            phx-value-id={@confirm_value}
+          >
+            {@confirm_label}
+          </button>
+        </div>
+      </div>
+      <div class="modal-backdrop" phx-click={@cancel_event}></div>
+    </div>
+    """
+  end
+
+  @doc """
   Renders a header with title.
   """
   slot :inner_block, required: true

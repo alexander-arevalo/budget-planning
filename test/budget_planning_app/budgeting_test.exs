@@ -54,7 +54,7 @@ defmodule BudgetPlanningApp.BudgetingTest do
 
       update_attrs = %{
         name: "some updated name",
-        group: :other_income,
+        group: :bills,
         kind: :expense,
         default_budget: "456.7"
       }
@@ -63,7 +63,7 @@ defmodule BudgetPlanningApp.BudgetingTest do
                Budgeting.update_category(scope, category, update_attrs)
 
       assert category.name == "some updated name"
-      assert category.group == :other_income
+      assert category.group == :bills
       assert category.kind == :expense
       assert category.default_budget == Decimal.new("456.7")
     end

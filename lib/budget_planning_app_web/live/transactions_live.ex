@@ -3,6 +3,7 @@ defmodule BudgetPlanningAppWeb.TransactionsLive do
 
   alias BudgetPlanningApp.Budgeting
   alias BudgetPlanningApp.Budgeting.Transaction
+  alias BudgetPlanningApp.Accounts.User
 
   @impl true
   def mount(_params, _session, socket) do
@@ -13,17 +14,75 @@ defmodule BudgetPlanningAppWeb.TransactionsLive do
      |> assign(:editing_id, nil)
      |> assign(:selected_type, "expense")
      |> assign(:form, nil)
-     |> stream(:transactions, list_transactions(socket))}
+     |> assign(:confirm_delete_id, nil)}
   end
 
-  defp list_transactions(socket) do
-    Budgeting.list_transactions_for_all_time(socket.assigns.current_scope)
+  # Filter keys read straight off the URL's query params (see
+  # `apply_transaction_filters/2` in the Budgeting context, which takes this
+  # same map). Kept as an ordered list so both the filter form's field order
+  # and the "does the URL have any filter at all" check below have one
+  # source of truth.
+  @filter_keys ["type", "category_id", "date_from", "date_to", "search"]
+
+  # Always runs right after mount (and again on every page-link click, since
+  # those patch rather than navigate), so this is the single place the
+  # ledger's current page gets loaded — keeps the page number, filters, and
+  # view mode bookmarkable, refresh-safe, and usable with the browser's
+  # back/forward buttons.
+  @impl true
+  def handle_params(params, _uri, socket) do
+    per_page = if params["view"] == "all", do: :all, else: Budgeting.transactions_per_page()
+    filters = Map.take(params, @filter_keys)
+
+    {:noreply,
+     socket
+     |> assign(:filters, filters)
+     |> assign(:filter_form, to_form(filters, as: "filter"))
+     |> load_page(parse_page(params["page"]), per_page, filters)}
+  end
+
+  defp parse_page(nil), do: 1
+
+  defp parse_page(str) do
+    case Integer.parse(str) do
+      {page, _rest} -> page
+      :error -> 1
+    end
+  end
+
+  defp load_page(socket, page, per_page, filters) do
+    result =
+      Budgeting.list_transactions_page(socket.assigns.current_scope, page, per_page, filters)
+
+    socket
+    |> assign(
+      page: result.page,
+      total_pages: result.total_pages,
+      total_count: result.total_count,
+      per_page: result.per_page,
+      range_start: result.range_start,
+      range_end: result.range_end
+    )
+    |> stream(:transactions, result.transactions, reset: true)
+  end
+
+  # Non-blank filters, to fold into pagination/view links so switching pages
+  # or "View all" never silently drops the active filters.
+  defp active_filter_params(filters) do
+    filters
+    |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
+    |> Map.new()
   end
 
   @impl true
   def handle_event("new", _params, socket) do
     scope = socket.assigns.current_scope
-    changeset = Budgeting.change_transaction(scope, %Transaction{user_id: scope.user.id})
+
+    changeset =
+      Budgeting.change_transaction(scope, %Transaction{
+        user_id: scope.user.id,
+        date: User.local_today(scope.user)
+      })
 
     {:noreply,
      socket
@@ -76,11 +135,19 @@ defmodule BudgetPlanningAppWeb.TransactionsLive do
          socket
          |> put_flash(:info, "Transaction saved")
          |> assign(show_form: false, form: nil, editing_id: nil)
-         |> stream(:transactions, list_transactions(socket), reset: true)}
+         |> load_page(socket.assigns.page, socket.assigns.per_page, socket.assigns.filters)}
 
       {:error, changeset} ->
         {:noreply, assign_form(socket, changeset)}
     end
+  end
+
+  def handle_event("request_delete", %{"id" => id}, socket) do
+    {:noreply, assign(socket, :confirm_delete_id, id)}
+  end
+
+  def handle_event("cancel_delete", _params, socket) do
+    {:noreply, assign(socket, :confirm_delete_id, nil)}
   end
 
   def handle_event("delete", %{"id" => id}, socket) do
@@ -88,10 +155,36 @@ defmodule BudgetPlanningAppWeb.TransactionsLive do
     transaction = Budgeting.get_transaction!(scope, id)
     {:ok, _} = Budgeting.delete_transaction(scope, transaction)
 
+    # Reload rather than stream_delete: removing a row can shift the total
+    # page count (e.g. deleting the last item on the last page), and only a
+    # fresh load_page/3 keeps @total_pages and the page itself correct.
     {:noreply,
      socket
      |> put_flash(:info, "Transaction deleted")
-     |> stream_delete(:transactions, transaction)}
+     |> assign(:confirm_delete_id, nil)
+     |> load_page(socket.assigns.page, socket.assigns.per_page, socket.assigns.filters)}
+  end
+
+  # Fires on every filter-field change (phx-change on the filter form).
+  # Patches the URL rather than reloading in place, dropping any `page` so
+  # a filter change always lands back on page 1 — a stale page number from
+  # before the filter would otherwise render an empty or truncated page.
+  def handle_event("filter", %{"filter" => filter_params}, socket) do
+    query =
+      filter_params
+      |> Map.take(@filter_keys)
+      |> active_filter_params()
+      |> Map.merge(view_param(socket))
+
+    {:noreply, push_patch(socket, to: ~p"/transactions?#{query}")}
+  end
+
+  def handle_event("clear_filters", _params, socket) do
+    {:noreply, push_patch(socket, to: ~p"/transactions?#{view_param(socket)}")}
+  end
+
+  defp view_param(socket) do
+    if socket.assigns.per_page == :all, do: %{"view" => "all"}, else: %{}
   end
 
   defp current_transaction(socket) do
@@ -109,14 +202,12 @@ defmodule BudgetPlanningAppWeb.TransactionsLive do
     |> Enum.map(&{&1.name, &1.id})
   end
 
-  defp type_badge_class("income"), do: "badge badge-success badge-soft"
-  defp type_badge_class("expense"), do: "badge badge-error badge-soft"
-  defp type_badge_class(type), do: type_badge_class(to_string(type))
-
-  defp format_money(decimal) do
-    decimal
-    |> Decimal.round(2)
-    |> Decimal.to_string(:normal)
+  # Unlike the transaction form's category_options/2, the filter bar's
+  # category dropdown isn't paired with a type selector the user has
+  # necessarily set yet, so it lists every category regardless of kind
+  # rather than needing "type" filtered first.
+  defp category_options_all(categories) do
+    Enum.map(categories, &{&1.name, &1.id})
   end
 
   @impl true
@@ -130,6 +221,49 @@ defmodule BudgetPlanningAppWeb.TransactionsLive do
             <.icon name="hero-plus" class="size-4" /> Add Transaction
           </button>
         </div>
+
+        <.form
+          for={@filter_form}
+          id="transaction-filters"
+          phx-change="filter"
+          class="flex flex-wrap items-end gap-3 rounded-xl border border-base-300 bg-base-100 p-4"
+        >
+          <div class="w-36">
+            <.input field={@filter_form[:date_from]} type="date" label="From" />
+          </div>
+          <div class="w-36">
+            <.input field={@filter_form[:date_to]} type="date" label="To" />
+          </div>
+          <div class="w-36">
+            <.input
+              field={@filter_form[:type]}
+              type="select"
+              label="Type"
+              prompt="All types"
+              options={[Income: "income", Expense: "expense"]}
+            />
+          </div>
+          <div class="w-48">
+            <.input
+              field={@filter_form[:category_id]}
+              type="select"
+              label="Category"
+              prompt="All categories"
+              options={category_options_all(@categories)}
+            />
+          </div>
+          <div class="min-w-40 flex-1">
+            <.input field={@filter_form[:search]} type="text" label="Description contains" />
+          </div>
+          <button
+            :if={active_filter_params(@filters) != %{}}
+            type="button"
+            class="btn btn-ghost btn-sm"
+            phx-click="clear_filters"
+          >
+            Clear filters
+          </button>
+        </.form>
 
         <div class="rounded-xl border border-base-300 bg-base-100 overflow-x-auto">
           <table class="table w-full">
@@ -146,7 +280,7 @@ defmodule BudgetPlanningAppWeb.TransactionsLive do
             <tbody id="transactions" phx-update="stream">
               <tr :for={{id, transaction} <- @streams.transactions} id={id}>
                 <td>{transaction.date}</td>
-                <td><span class={type_badge_class(transaction.type)}>{transaction.type}</span></td>
+                <td><.transaction_type_badge type={transaction.type} /></td>
                 <td>{transaction.category.name}</td>
                 <td class="text-right">₱{format_money(transaction.amount)}</td>
                 <td>{transaction.description}</td>
@@ -156,9 +290,8 @@ defmodule BudgetPlanningAppWeb.TransactionsLive do
                   </button>
                   <button
                     class="btn btn-ghost btn-xs text-error"
-                    phx-click="delete"
+                    phx-click="request_delete"
                     phx-value-id={transaction.id}
-                    data-confirm="Delete this transaction?"
                   >
                     <.icon name="hero-trash" class="size-4" />
                   </button>
@@ -167,7 +300,63 @@ defmodule BudgetPlanningAppWeb.TransactionsLive do
             </tbody>
           </table>
           <div id="transactions-empty" class="hidden only:block p-8 text-center opacity-60">
-            No transactions yet. Click "Add Transaction" to record your first one.
+            <%= if active_filter_params(@filters) != %{} do %>
+              No transactions match these filters.
+            <% else %>
+              No transactions yet. Click "Add Transaction" to record your first one.
+            <% end %>
+          </div>
+        </div>
+
+        <div :if={@total_count > 0} class="flex items-center justify-between">
+          <span class="text-sm opacity-70">
+            Showing {@range_start}–{@range_end} of {@total_count} transactions
+          </span>
+          <div class="flex items-center gap-2">
+            <%= if @per_page != :all and @total_pages > 1 do %>
+              <.link
+                :if={@page > 1}
+                patch={
+                  ~p"/transactions?#{Map.put(active_filter_params(@filters), "page", @page - 1)}"
+                }
+                class="btn btn-sm btn-ghost"
+              >
+                <.icon name="hero-chevron-left" class="size-4" /> Prev
+              </.link>
+              <button :if={@page <= 1} class="btn btn-sm btn-ghost" disabled>
+                <.icon name="hero-chevron-left" class="size-4" /> Prev
+              </button>
+
+              <span class="font-semibold text-sm px-2">Page {@page} of {@total_pages}</span>
+
+              <.link
+                :if={@page < @total_pages}
+                patch={
+                  ~p"/transactions?#{Map.put(active_filter_params(@filters), "page", @page + 1)}"
+                }
+                class="btn btn-sm btn-ghost"
+              >
+                Next <.icon name="hero-chevron-right" class="size-4" />
+              </.link>
+              <button :if={@page >= @total_pages} class="btn btn-sm btn-ghost" disabled>
+                Next <.icon name="hero-chevron-right" class="size-4" />
+              </button>
+            <% end %>
+
+            <.link
+              :if={@per_page == :all}
+              patch={~p"/transactions?#{active_filter_params(@filters)}"}
+              class="btn btn-sm btn-ghost"
+            >
+              Paginate
+            </.link>
+            <.link
+              :if={@per_page != :all and @total_pages > 1}
+              patch={~p"/transactions?#{Map.put(active_filter_params(@filters), "view", "all")}"}
+              class="btn btn-sm btn-ghost"
+            >
+              View all
+            </.link>
           </div>
         </div>
       </div>
@@ -205,6 +394,15 @@ defmodule BudgetPlanningAppWeb.TransactionsLive do
         </div>
         <div class="modal-backdrop" phx-click="cancel"></div>
       </div>
+
+      <.confirm_modal
+        show={@confirm_delete_id}
+        confirm_event="delete"
+        confirm_value={@confirm_delete_id}
+        cancel_event="cancel_delete"
+      >
+        Delete this transaction? This can't be undone.
+      </.confirm_modal>
     </Layouts.app>
     """
   end

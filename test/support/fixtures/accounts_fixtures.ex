@@ -8,6 +8,8 @@ defmodule BudgetPlanningApp.AccountsFixtures do
 
   alias BudgetPlanningApp.Accounts
   alias BudgetPlanningApp.Accounts.Scope
+  alias BudgetPlanningApp.Accounts.User
+  alias BudgetPlanningApp.Repo
 
   def unique_user_email, do: "user#{System.unique_integer()}@example.com"
   def valid_user_password, do: "hello world!"
@@ -38,7 +40,32 @@ defmodule BudgetPlanningApp.AccountsFixtures do
     {:ok, {user, _expired_tokens}} =
       Accounts.login_user_by_magic_link(token)
 
-    user
+    # The plain fixture stands for a fully set-up, usable account, which now
+    # means two more things than it used to: approved (accounts default to
+    # "pending" since admin approval gates log-in) and holding a password
+    # (every authenticated page redirects to /users/set-password without one).
+    # Tests that care about either gate use unconfirmed_user_fixture/1,
+    # pending_user_fixture/1, or set the state themselves.
+    user |> approve_user() |> set_password()
+  end
+
+  @doc "A registered, confirmed account still waiting on admin approval."
+  def pending_user_fixture(attrs \\ %{}) do
+    attrs |> user_fixture() |> set_status("pending")
+  end
+
+  @doc "An approved account with admin rights."
+  def admin_fixture(attrs \\ %{}) do
+    user = user_fixture(attrs)
+    {:ok, admin} = user |> User.admin_changeset(true) |> Repo.update()
+    admin
+  end
+
+  def approve_user(user), do: set_status(user, "approved")
+
+  def set_status(user, status) do
+    {:ok, updated} = user |> User.status_changeset(status) |> Repo.update()
+    updated
   end
 
   def user_scope_fixture do

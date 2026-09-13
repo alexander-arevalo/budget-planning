@@ -103,3 +103,64 @@
 [data-phx-session], [data-phx-teleported-src] { display: contents }
 
 /* This file is for your main application CSS */
+
+/* Expense-group colors used by the dashboard donut, legend, and group tables.
+   These sit outside daisyUI's semantic roles because they identify data
+   series rather than UI intent, but they are still defined per theme so the
+   charts follow the active theme instead of a single hardcoded palette:
+   darker, higher-contrast hues on light, brighter ones on dark. */
+:root,
+[data-theme="light"] {
+  --color-group-bills: #db2777;
+  --color-group-debt: #ea580c;
+  --color-group-other_expenses: #7c3aed;
+  --color-group-savings: #059669;
+  --color-group-content: oklch(98% 0 0);
+}
+
+[data-theme="dark"] {
+  --color-group-bills: #f472b6;
+  --color-group-debt: #fb923c;
+  --color-group-other_expenses: #a78bfa;
+  --color-group-savings: #34d399;
+  --color-group-content: oklch(20.15% 0.012 254.09);
+}
+
+/* Income/expense colors for the stat cards, transaction type badge, and cash
+   flow bars. Deliberately their own variables rather than reusing
+   --color-success/--color-error: those stay reserved for actual UI semantics
+   (form validation, the over-budget warning) so a custom theme can change
+   what "expense" looks like without also changing what an error looks like.
+   Values below match the current success/error tokens exactly, so switching
+   to these variables changes nothing visually on the light/dark themes. */
+:root,
+[data-theme="light"] {
+  --color-income: oklch(70% 0.14 182.503);
+  --color-income-content: oklch(98% 0.014 180.72);
+  --color-expense: oklch(58% 0.253 17.585);
+  --color-expense-content: oklch(96% 0.015 12.422);
+}
+
+[data-theme="dark"] {
+  --color-income: oklch(60% 0.118 184.704);
+  --color-income-content: oklch(98% 0.014 180.72);
+  --color-expense: oklch(58% 0.253 17.585);
+  --color-expense-content: oklch(96% 0.015 12.422);
+}
+
+/* The custom theme deliberately stops at the content area: the sidebar and the
+   mobile top bar keep the app's neutral chrome so a saturated background choice
+   doesn't swallow the navigation. Re-declaring the base tokens on the chrome
+   subtree overrides the values inherited from [data-theme="custom"] on :root.
+
+   These four values mirror the "light" theme block above. That duplication is
+   contained on purpose — this rule only ever applies while the custom theme is
+   active, so it can never fight the real light or dark themes. --color-primary
+   is intentionally NOT reset: the active nav item keeps the user's own primary
+   color, which is what ties the chrome back to their theme. */
+[data-theme="custom"] .app-chrome {
+  --color-base-100: oklch(98% 0 0);
+  --color-base-200: oklch(96% 0.001 286.375);
+  --color-base-300: oklch(92% 0.004 286.32);
+  --color-base-content: oklch(21% 0.006 285.885);
+}

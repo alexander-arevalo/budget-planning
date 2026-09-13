@@ -50,15 +50,39 @@ defmodule BudgetPlanningAppWeb.Router do
   scope "/", BudgetPlanningAppWeb do
     pipe_through [:browser, :require_authenticated_user]
 
-    live_session :require_authenticated_user,
+    # Authenticated but deliberately without :require_password_set — this is
+    # where that hook sends people, so gating it on itself would loop.
+    live_session :require_authenticated_only,
       on_mount: [{BudgetPlanningAppWeb.UserAuth, :require_authenticated}] do
+      live "/users/set-password", UserLive.SetPassword
+    end
+
+    live_session :require_authenticated_user,
+      on_mount: [
+        {BudgetPlanningAppWeb.UserAuth, :require_authenticated},
+        {BudgetPlanningAppWeb.UserAuth, :require_password_set}
+      ] do
       live "/dashboard", DashboardLive
       live "/transactions", TransactionsLive
+      live "/categories", CategoriesLive
       live "/savings", SavingsLive
       live "/users/settings", UserLive.Settings, :edit
       live "/users/settings/confirm-email/:token", UserLive.Settings, :confirm_email
     end
 
+    # Admin routes get their own live_session so the admin check runs on mount
+    # for every LiveView in it, rather than being something each view has to
+    # remember to do.
+    live_session :require_admin,
+      on_mount: [
+        {BudgetPlanningAppWeb.UserAuth, :require_authenticated},
+        {BudgetPlanningAppWeb.UserAuth, :require_password_set},
+        {BudgetPlanningAppWeb.UserAuth, :require_admin}
+      ] do
+      live "/admin/users", AdminLive.Users
+    end
+
+    post "/users/create-password", UserSessionController, :create_password
     post "/users/update-password", UserSessionController, :update_password
   end
 

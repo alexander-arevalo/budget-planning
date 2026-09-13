@@ -6,6 +6,9 @@
     <meta name="csrf-token" content={get_csrf_token()} />
     <.live_title default="BudgetPlanningApp" suffix=" · Phoenix Framework" phx-no-format>{assigns[:page_title]}</.live_title>
     <link phx-track-static rel="stylesheet" href={~p"/assets/css/app.css"} />
+    <style :if={assigns[:current_scope]}>
+      <%= raw(BudgetPlanningApp.Theming.custom_theme_css(@current_scope.user.custom_theme)) %>
+    </style>
     <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>
     </script>
     <script>

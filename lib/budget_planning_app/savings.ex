@@ -10,22 +10,9 @@ defmodule BudgetPlanningApp.Savings do
   alias BudgetPlanningApp.Savings.SavingsPlan
   alias BudgetPlanningApp.Accounts.Scope
 
-  @doc """
-  Subscribes to scoped notifications about any savings_goal changes.
-
-  The broadcasted messages match the pattern:
-
-    * {:created, %SavingsGoal{}}
-    * {:updated, %SavingsGoal{}}
-    * {:deleted, %SavingsGoal{}}
-
-  """
-  def subscribe_savings_goals(%Scope{} = scope) do
-    key = scope.user.id
-
-    Phoenix.PubSub.subscribe(BudgetPlanningApp.PubSub, "user:#{key}:savings_goals")
-  end
-
+  # See the comment on Budgeting.broadcast_category/2 — same situation:
+  # {:created | :updated | :deleted, %SavingsGoal{}} on
+  # "user:#{id}:savings_goals", with nothing subscribed yet.
   defp broadcast_savings_goal(%Scope{} = scope, message) do
     key = scope.user.id
 
@@ -119,7 +106,7 @@ defmodule BudgetPlanningApp.Savings do
              %SavingsGoal{}
              |> SavingsGoal.changeset(attrs, scope)
              |> Repo.insert() do
-        generate_savings_plans!(savings_goal)
+        reconcile_savings_plans!(savings_goal)
         plans_query = from(p in SavingsPlan, order_by: p.month)
         savings_goal = Repo.preload(savings_goal, savings_plans: plans_query)
         broadcast_savings_goal(scope, {:created, savings_goal})
@@ -128,37 +115,86 @@ defmodule BudgetPlanningApp.Savings do
     end)
   end
 
-  @doc false
-  def generate_savings_plans!(%SavingsGoal{} = savings_goal) do
+  @doc """
+  Brings a goal's month-by-month savings plan in line with its current
+  goal_amount/start_date/end_date. Used both when a goal is first created
+  (no existing plan rows, so every month is "new") and when one is edited:
+  months that fall outside the (possibly changed) date range are dropped;
+  months already in the plan get their planned_amount recalculated but keep
+  whatever `saved` flag they already had; newly-added months are inserted
+  fresh. This is what lets editing a goal's amount or dates happen without
+  wiping out a user's already-checked-off "saved" progress — the naive
+  alternative (regenerate every row from scratch) would silently do that.
+  """
+  def reconcile_savings_plans!(%SavingsGoal{} = savings_goal) do
     start_month = Date.beginning_of_month(savings_goal.start_date)
     end_month = Date.beginning_of_month(savings_goal.end_date)
 
     month_count =
       (end_month.year - start_month.year) * 12 + (end_month.month - start_month.month) + 1
 
-    months =
-      Enum.map(0..(month_count - 1), fn offset ->
-        Date.shift(start_month, month: offset)
-      end)
+    months = Enum.map(0..(month_count - 1), &Date.shift(start_month, month: &1))
+    months_set = MapSet.new(months)
+    last_month = List.last(months)
 
-    planned_amount =
+    # Round down for every month except the last, then have the last month
+    # absorb whatever's left over. Rounding each month independently would
+    # let the total drift from goal_amount (100 / 3 -> 33.33 x 3 = 99.99,
+    # a cent short); this way the sum is exact by construction.
+    base_amount =
       savings_goal.goal_amount
-      |> Decimal.div(Decimal.new(length(months)))
-      |> Decimal.round(2)
+      |> Decimal.div(Decimal.new(month_count))
+      |> Decimal.round(2, :floor)
 
+    last_month_amount =
+      Decimal.sub(
+        savings_goal.goal_amount,
+        Decimal.mult(base_amount, Decimal.new(month_count - 1))
+      )
+
+    planned_amount_for = fn month ->
+      if month == last_month, do: last_month_amount, else: base_amount
+    end
+
+    existing_plans_by_month =
+      SavingsPlan
+      |> where(savings_goal_id: ^savings_goal.id)
+      |> Repo.all()
+      |> Map.new(&{&1.month, &1})
+
+    # Months that used to be in the plan but no longer are (the range
+    # shrank) — drop them, along with whatever `saved` state they carried.
+    existing_plans_by_month
+    |> Enum.reject(fn {month, _plan} -> MapSet.member?(months_set, month) end)
+    |> Enum.each(fn {_month, plan} -> Repo.delete!(plan) end)
+
+    # Every month still (or newly) in range: recompute planned_amount on the
+    # existing row if there is one (preserving `saved`), or insert a fresh,
+    # unsaved row if this month is new to the plan.
     Enum.each(months, fn month ->
-      %SavingsPlan{}
-      |> SavingsPlan.changeset(%{
-        savings_goal_id: savings_goal.id,
-        month: month,
-        planned_amount: planned_amount
-      })
-      |> Repo.insert!()
+      planned_amount = planned_amount_for.(month)
+
+      case Map.get(existing_plans_by_month, month) do
+        nil ->
+          %SavingsPlan{}
+          |> SavingsPlan.changeset(%{
+            savings_goal_id: savings_goal.id,
+            month: month,
+            planned_amount: planned_amount
+          })
+          |> Repo.insert!()
+
+        plan ->
+          plan
+          |> SavingsPlan.changeset(%{planned_amount: planned_amount})
+          |> Repo.update!()
+      end
     end)
   end
 
   @doc """
-  Updates a savings_goal.
+  Updates a savings_goal, reconciling its month-by-month savings plan (see
+  `reconcile_savings_plans!/1`) to match any change in amount or dates.
 
   ## Examples
 
@@ -172,13 +208,18 @@ defmodule BudgetPlanningApp.Savings do
   def update_savings_goal(%Scope{} = scope, %SavingsGoal{} = savings_goal, attrs) do
     true = savings_goal.user_id == scope.user.id
 
-    with {:ok, savings_goal = %SavingsGoal{}} <-
-           savings_goal
-           |> SavingsGoal.changeset(attrs, scope)
-           |> Repo.update() do
-      broadcast_savings_goal(scope, {:updated, savings_goal})
-      {:ok, savings_goal}
-    end
+    Repo.transact(fn ->
+      with {:ok, updated = %SavingsGoal{}} <-
+             savings_goal
+             |> SavingsGoal.changeset(attrs, scope)
+             |> Repo.update() do
+        reconcile_savings_plans!(updated)
+        plans_query = from(p in SavingsPlan, order_by: p.month)
+        updated = Repo.preload(updated, [savings_plans: plans_query], force: true)
+        broadcast_savings_goal(scope, {:updated, updated})
+        {:ok, updated}
+      end
+    end)
   end
 
   @doc """

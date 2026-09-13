@@ -7,7 +7,9 @@ defmodule BudgetPlanningAppWeb.UserLive.ConfirmationTest do
   alias BudgetPlanningApp.Accounts
 
   setup do
-    %{unconfirmed_user: unconfirmed_user_fixture(), confirmed_user: user_fixture()}
+    # Approved but not yet confirmed: these tests are about the confirmation
+    # flow, not the admin approval gate, so the gate is kept out of the way.
+    %{unconfirmed_user: approve_user(unconfirmed_user_fixture()), confirmed_user: user_fixture()}
   end
 
   describe "Confirm user" do

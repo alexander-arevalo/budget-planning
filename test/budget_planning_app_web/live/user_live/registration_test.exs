@@ -36,18 +36,26 @@ defmodule BudgetPlanningAppWeb.UserLive.RegistrationTest do
   end
 
   describe "register user" do
-    test "creates account but does not log in", %{conn: conn} do
+    test "creates a pending account and says an admin must approve it", %{conn: conn} do
+      import Swoosh.TestAssertions
+
       {:ok, lv, _html} = live(conn, ~p"/users/register")
 
       email = unique_user_email()
       form = form(lv, "#registration_form", user: valid_user_attributes(email: email))
 
-      {:ok, _lv, html} =
-        render_submit(form)
-        |> follow_redirect(conn, ~p"/users/log-in")
+      html = render_submit(form)
 
-      assert html =~
-               ~r/An email was sent to .*, please access it to confirm your account/
+      # Stays put and explains itself rather than redirecting to a log-in page
+      # the account cannot use yet.
+      assert html =~ "Account created"
+      assert html =~ "administrator has to approve it"
+      assert html =~ email
+
+      # Nothing is mailed at sign-up any more; the link is sent on approval.
+      assert_no_email_sent()
+
+      assert BudgetPlanningApp.Accounts.get_user_by_email(email).status == "pending"
     end
 
     test "renders errors for duplicated email", %{conn: conn} do

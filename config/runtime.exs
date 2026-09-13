@@ -88,7 +88,9 @@ if config_env() == :prod do
   config :budget_planning_app,
     mailer_from_email:
       System.get_env("MAILER_FROM_EMAIL") ||
-        raise("environment variable MAILER_FROM_EMAIL is missing (must match your verified SendGrid sender)")
+        raise(
+          "environment variable MAILER_FROM_EMAIL is missing (must match your verified SendGrid sender)"
+        )
 
   config :budget_planning_app, BudgetPlanningAppWeb.Endpoint,
     url: [host: host, port: 443, scheme: "https"],

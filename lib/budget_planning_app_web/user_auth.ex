@@ -6,6 +6,7 @@ defmodule BudgetPlanningAppWeb.UserAuth do
 
   alias BudgetPlanningApp.Accounts
   alias BudgetPlanningApp.Accounts.Scope
+  alias BudgetPlanningApp.Accounts.User
 
   # Make the remember me cookie valid for 14 days. This should match
   # the session validity setting in UserToken.
@@ -33,12 +34,34 @@ defmodule BudgetPlanningAppWeb.UserAuth do
   or falls back to the `signed_in_path/1`.
   """
   def log_in_user(conn, user, params \\ %{}) do
-    user_return_to = get_session(conn, :user_return_to)
+    if User.approved?(user) do
+      user_return_to = get_session(conn, :user_return_to)
 
-    conn
-    |> create_or_extend_session(user, params)
-    |> delete_session(:user_return_to)
-    |> redirect(to: user_return_to || signed_in_path(conn))
+      conn
+      |> create_or_extend_session(user, params)
+      |> delete_session(:user_return_to)
+      |> redirect(to: user_return_to || signed_in_path(conn))
+    else
+      # Every login path funnels through here — password, magic link, and the
+      # re-login after a password change — so this single branch is the whole
+      # gate. No session is created at all: an unapproved account can hold
+      # perfectly correct credentials and still never get in.
+      conn
+      |> clear_flash()
+      |> delete_session(:user_return_to)
+      |> put_flash(:error, access_message(user))
+      |> redirect(to: ~p"/users/log-in")
+    end
+  end
+
+  # Wording says what the person can do about it rather than narrating where
+  # in an internal workflow their account sits.
+  defp access_message(%User{status: "rejected"}) do
+    "This account has been rejected. Contact the administrator if you think that is a mistake."
+  end
+
+  defp access_message(_user) do
+    "This account is waiting for an administrator to approve it."
   end
 
   @doc """
@@ -218,23 +241,63 @@ defmodule BudgetPlanningAppWeb.UserAuth do
 
   def on_mount(:require_authenticated, _params, session, socket) do
     socket = mount_current_scope(socket, session)
+    user = socket.assigns.current_scope && socket.assigns.current_scope.user
 
-    if socket.assigns.current_scope && socket.assigns.current_scope.user do
+    cond do
+      is_nil(user) ->
+        {:halt, deny(socket, "You must log in to access this page.", ~p"/users/log-in")}
+
+      not User.approved?(user) ->
+        # Revoking an account deletes its session tokens, so a revoked user is
+        # normally logged out before they can act again. This is the backstop
+        # for anything that gets past that — a session that outlived the
+        # delete, say — so access can never outlast approval.
+        {:halt, deny(socket, access_message(user), ~p"/users/log-in")}
+
+      true ->
+        {:cont, socket}
+    end
+  end
+
+  def on_mount(:require_admin, _params, session, socket) do
+    socket = mount_current_scope(socket, session)
+    user = socket.assigns.current_scope && socket.assigns.current_scope.user
+
+    if user && user.is_admin && User.approved?(user) do
       {:cont, socket}
     else
-      socket =
-        socket
-        |> Phoenix.LiveView.put_flash(:error, "You must log in to access this page.")
-        |> Phoenix.LiveView.redirect(to: ~p"/users/log-in")
+      {:halt, deny(socket, "You do not have access to that page.", ~p"/dashboard")}
+    end
+  end
 
-      {:halt, socket}
+  # Registration only collects an email, so an account arrives at its first
+  # log-in with no password. This forces that step before the app can be used.
+  #
+  # Attached per live_session rather than folded into :require_authenticated,
+  # because the set-password page is itself authenticated and would otherwise
+  # redirect to itself forever.
+  def on_mount(:require_password_set, _params, session, socket) do
+    socket = mount_current_scope(socket, session)
+    user = socket.assigns.current_scope && socket.assigns.current_scope.user
+
+    if user && is_nil(user.hashed_password) do
+      {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/users/set-password")}
+    else
+      {:cont, socket}
     end
   end
 
   def on_mount(:require_sudo_mode, _params, session, socket) do
     socket = mount_current_scope(socket, session)
 
-    if Accounts.sudo_mode?(socket.assigns.current_scope.user, -10) do
+    # No explicit window: this deliberately inherits the same default that the
+    # individual sensitive actions use (`Accounts.sudo_mode?/2` defaults to 20
+    # minutes, asserted in UserLive.Settings for email and password changes and
+    # again in UserSessionController.update_password/2). A stricter number here
+    # bought nothing — those guards are what actually protect the operations —
+    # and only made the page bounce people who were still allowed to act once
+    # they got in. Keeping both on one default stops them drifting apart.
+    if Accounts.sudo_mode?(socket.assigns.current_scope.user) do
       {:cont, socket}
     else
       socket =
@@ -244,6 +307,12 @@ defmodule BudgetPlanningAppWeb.UserAuth do
 
       {:halt, socket}
     end
+  end
+
+  defp deny(socket, message, to) do
+    socket
+    |> Phoenix.LiveView.put_flash(:error, message)
+    |> Phoenix.LiveView.redirect(to: to)
   end
 
   defp mount_current_scope(socket, session) do
@@ -269,15 +338,43 @@ defmodule BudgetPlanningAppWeb.UserAuth do
   Plug for routes that require the user to be authenticated.
   """
   def require_authenticated_user(conn, _opts) do
-    if conn.assigns.current_scope && conn.assigns.current_scope.user do
-      conn
-    else
-      conn
-      |> put_flash(:error, "You must log in to access this page.")
-      |> maybe_store_return_to()
-      |> redirect(to: ~p"/users/log-in")
-      |> halt()
+    user = conn.assigns.current_scope && conn.assigns.current_scope.user
+
+    cond do
+      is_nil(user) ->
+        conn
+        |> put_flash(:error, "You must log in to access this page.")
+        |> maybe_store_return_to()
+        |> redirect(to: ~p"/users/log-in")
+        |> halt()
+
+      not User.approved?(user) ->
+        deny_unapproved(conn, user)
+
+      true ->
+        conn
     end
+  end
+
+  # Same teardown as log_out_user/1, but lands on the log-in page with an
+  # explanation instead of the home page. The flash is set *after*
+  # renew_session/2, which clears the whole session — and any flash already in
+  # it — to avoid session fixation.
+  defp deny_unapproved(conn, user) do
+    if token = get_session(conn, :user_token) do
+      Accounts.delete_user_session_token(token)
+    end
+
+    if live_socket_id = get_session(conn, :live_socket_id) do
+      BudgetPlanningAppWeb.Endpoint.broadcast(live_socket_id, "disconnect", %{})
+    end
+
+    conn
+    |> renew_session(nil)
+    |> delete_resp_cookie(@remember_me_cookie, @remember_me_options)
+    |> put_flash(:error, access_message(user))
+    |> redirect(to: ~p"/users/log-in")
+    |> halt()
   end
 
   defp maybe_store_return_to(%{method: "GET"} = conn) do

@@ -153,4 +153,24 @@ defmodule BudgetPlanningApp.Accounts.UserToken do
   defp by_token_and_context_query(token, context) do
     from UserToken, where: [token: ^token, context: ^context]
   end
+
+  @doc """
+  Per-user session activity, for the admin user list.
+
+  Counts only "session" tokens still inside `@session_validity_in_days`, so a
+  user whose token has aged out reads as signed out even though the row is
+  still in the table. This is "holds a valid session", not "has a browser tab
+  open right now" — closing the tab doesn't clear it, logging out does.
+  """
+  def active_sessions_by_user_query do
+    from t in UserToken,
+      where: t.context == "session",
+      where: t.inserted_at > ago(@session_validity_in_days, "day"),
+      group_by: t.user_id,
+      select: %{
+        user_id: t.user_id,
+        active_sessions: count(t.id),
+        last_authenticated_at: max(t.authenticated_at)
+      }
+  end
 end

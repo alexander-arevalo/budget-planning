@@ -4,6 +4,14 @@ defmodule BudgetPlanningAppWeb.SavingsLive do
   alias BudgetPlanningApp.Savings
   alias BudgetPlanningApp.Savings.SavingsGoal
 
+  # Fill classes are for small data elements only (the progress bar) — per
+  # Stone's "Choosing Colors for Data Visualization", a few high-chroma
+  # colors are appropriate there precisely because nothing else on the card
+  # competes with them. The border classes are for the card header stripe:
+  # a colored accent with enough area to read as the goal's identity without
+  # the full-bleed banner these used to be, which also fixed a real defect —
+  # white text on top of these fills failed WCAG contrast on every single
+  # color (as low as 2.15:1 for amber; none reached the 4.5:1 minimum).
   @color_classes %{
     "pink" => "bg-pink-500",
     "blue" => "bg-sky-500",
@@ -15,12 +23,25 @@ defmodule BudgetPlanningAppWeb.SavingsLive do
     "emerald" => "bg-emerald-500"
   }
 
+  @border_classes %{
+    "pink" => "border-pink-500",
+    "blue" => "border-sky-500",
+    "teal" => "border-teal-500",
+    "orange" => "border-orange-500",
+    "purple" => "border-purple-500",
+    "amber" => "border-amber-500",
+    "rose" => "border-rose-500",
+    "emerald" => "border-emerald-500"
+  }
+
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
      socket
      |> assign(:show_form, false)
+     |> assign(:editing_id, nil)
      |> assign(:form, nil)
+     |> assign(:confirm_delete_id, nil)
      |> load_goals()}
   end
 
@@ -32,30 +53,49 @@ defmodule BudgetPlanningAppWeb.SavingsLive do
   def handle_event("new_goal", _params, socket) do
     scope = socket.assigns.current_scope
     changeset = Savings.change_savings_goal(scope, %SavingsGoal{user_id: scope.user.id})
-    {:noreply, socket |> assign(show_form: true) |> assign_form(changeset)}
+    {:noreply, socket |> assign(show_form: true, editing_id: nil) |> assign_form(changeset)}
+  end
+
+  def handle_event("edit_goal", %{"id" => id}, socket) do
+    scope = socket.assigns.current_scope
+    goal = Savings.get_savings_goal!(scope, id)
+    changeset = Savings.change_savings_goal(scope, goal)
+    {:noreply, socket |> assign(show_form: true, editing_id: goal.id) |> assign_form(changeset)}
   end
 
   def handle_event("cancel", _params, socket) do
-    {:noreply, assign(socket, show_form: false, form: nil)}
+    {:noreply, assign(socket, show_form: false, form: nil, editing_id: nil)}
   end
 
   def handle_event("validate", %{"savings_goal" => params}, socket) do
     scope = socket.assigns.current_scope
+    goal = current_goal(socket)
 
     changeset =
-      Savings.change_savings_goal(scope, %SavingsGoal{user_id: scope.user.id}, params)
+      Savings.change_savings_goal(scope, goal, params)
       |> Map.put(:action, :validate)
 
     {:noreply, assign_form(socket, changeset)}
   end
 
   def handle_event("save", %{"savings_goal" => params}, socket) do
-    case Savings.create_savings_goal(socket.assigns.current_scope, params) do
+    scope = socket.assigns.current_scope
+
+    result =
+      case socket.assigns.editing_id do
+        nil -> Savings.create_savings_goal(scope, params)
+        id -> Savings.update_savings_goal(scope, Savings.get_savings_goal!(scope, id), params)
+      end
+
+    case result do
       {:ok, _goal} ->
+        message =
+          if socket.assigns.editing_id, do: "Savings goal updated", else: "Savings goal created"
+
         {:noreply,
          socket
-         |> put_flash(:info, "Savings goal created")
-         |> assign(show_form: false, form: nil)
+         |> put_flash(:info, message)
+         |> assign(show_form: false, form: nil, editing_id: nil)
          |> load_goals()}
 
       {:error, changeset} ->
@@ -68,6 +108,14 @@ defmodule BudgetPlanningAppWeb.SavingsLive do
     {:noreply, load_goals(socket)}
   end
 
+  def handle_event("request_delete_goal", %{"id" => id}, socket) do
+    {:noreply, assign(socket, :confirm_delete_id, id)}
+  end
+
+  def handle_event("cancel_delete", _params, socket) do
+    {:noreply, assign(socket, :confirm_delete_id, nil)}
+  end
+
   def handle_event("delete_goal", %{"id" => id}, socket) do
     scope = socket.assigns.current_scope
     goal = Savings.get_savings_goal!(scope, id)
@@ -76,18 +124,21 @@ defmodule BudgetPlanningAppWeb.SavingsLive do
     {:noreply,
      socket
      |> put_flash(:info, "Savings goal deleted")
+     |> assign(:confirm_delete_id, nil)
      |> load_goals()}
+  end
+
+  defp current_goal(socket) do
+    case socket.assigns.editing_id do
+      nil -> %SavingsGoal{user_id: socket.assigns.current_scope.user.id}
+      id -> Savings.get_savings_goal!(socket.assigns.current_scope, id)
+    end
   end
 
   defp assign_form(socket, changeset), do: assign(socket, :form, to_form(changeset))
 
   defp color_class(color), do: Map.get(@color_classes, color, "bg-neutral")
-
-  defp format_money(decimal) do
-    decimal
-    |> Decimal.round(2)
-    |> Decimal.to_string(:normal)
-  end
+  defp border_class(color), do: Map.get(@border_classes, color, "border-neutral")
 
   defp totals(goals) do
     Enum.reduce(goals, {Decimal.new(0), Decimal.new(0)}, fn goal, {saved_acc, goal_acc} ->
@@ -142,7 +193,9 @@ defmodule BudgetPlanningAppWeb.SavingsLive do
 
       <div :if={@show_form} class="modal modal-open">
         <div class="modal-box">
-          <h3 class="font-bold text-lg mb-4">New Savings Goal</h3>
+          <h3 class="font-bold text-lg mb-4">
+            {if @editing_id, do: "Edit Savings Goal", else: "New Savings Goal"}
+          </h3>
           <.form for={@form} id="savings-goal-form" phx-change="validate" phx-submit="save">
             <.input field={@form[:name]} type="text" label="Name" required />
             <.input
@@ -164,12 +217,23 @@ defmodule BudgetPlanningAppWeb.SavingsLive do
 
             <div class="modal-action">
               <button type="button" class="btn btn-ghost" phx-click="cancel">Cancel</button>
-              <.button phx-disable-with="Saving...">Create Goal</.button>
+              <.button phx-disable-with="Saving...">
+                {if @editing_id, do: "Save Changes", else: "Create Goal"}
+              </.button>
             </div>
           </.form>
         </div>
         <div class="modal-backdrop" phx-click="cancel"></div>
       </div>
+
+      <.confirm_modal
+        show={@confirm_delete_id}
+        confirm_event="delete_goal"
+        confirm_value={@confirm_delete_id}
+        cancel_event="cancel_delete"
+      >
+        Delete this savings goal? This can't be undone.
+      </.confirm_modal>
     </Layouts.app>
     """
   end
@@ -184,17 +248,28 @@ defmodule BudgetPlanningAppWeb.SavingsLive do
     assigns = assign(assigns, saved: saved, percentage: percentage, remaining: remaining)
 
     ~H"""
-    <div class="rounded-xl border border-base-300 bg-base-100 overflow-hidden">
-      <div class={["px-4 py-3 text-white flex items-center justify-between", color_class(@goal.color)]}>
+    <div class={[
+      "rounded-xl border border-base-300 border-l-4 bg-base-100 overflow-hidden",
+      border_class(@goal.color)
+    ]}>
+      <div class="px-4 py-3 flex items-center justify-between border-b border-base-300 bg-base-200">
         <h3 class="font-bold">{@goal.name}</h3>
-        <button
-          class="opacity-80 hover:opacity-100"
-          phx-click="delete_goal"
-          phx-value-id={@goal.id}
-          data-confirm="Delete this savings goal?"
-        >
-          <.icon name="hero-trash" class="size-4" />
-        </button>
+        <div class="flex items-center gap-2">
+          <button
+            class="opacity-60 hover:opacity-100"
+            phx-click="edit_goal"
+            phx-value-id={@goal.id}
+          >
+            <.icon name="hero-pencil-square" class="size-4" />
+          </button>
+          <button
+            class="opacity-60 hover:opacity-100"
+            phx-click="request_delete_goal"
+            phx-value-id={@goal.id}
+          >
+            <.icon name="hero-trash" class="size-4" />
+          </button>
+        </div>
       </div>
 
       <div class="p-4 space-y-3">

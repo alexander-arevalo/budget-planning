@@ -7,24 +7,15 @@ defmodule BudgetPlanningApp.Budgeting do
   alias BudgetPlanningApp.Repo
 
   alias BudgetPlanningApp.Budgeting.Category
+  alias BudgetPlanningApp.Budgeting.Transaction
   alias BudgetPlanningApp.Accounts.Scope
 
-  @doc """
-  Subscribes to scoped notifications about any category changes.
-
-  The broadcasted messages match the pattern:
-
-    * {:created, %Category{}}
-    * {:updated, %Category{}}
-    * {:deleted, %Category{}}
-
-  """
-  def subscribe_categories(%Scope{} = scope) do
-    key = scope.user.id
-
-    Phoenix.PubSub.subscribe(BudgetPlanningApp.PubSub, "user:#{key}:categories")
-  end
-
+  # Broadcasts {:created | :updated | :deleted, %Category{}} on
+  # "user:#{id}:categories". Nothing subscribes to this yet — no LiveView
+  # calls Phoenix.PubSub.subscribe/2 for it, so today it's a no-op message
+  # to an empty topic. Left in place (rather than removed as dead code)
+  # because it's real, in-use infrastructure: a future multi-tab live-sync
+  # feature would only need to add the subscribe + handle_info side.
   defp broadcast_category(%Scope{} = scope, message) do
     key = scope.user.id
 
@@ -111,10 +102,19 @@ defmodule BudgetPlanningApp.Budgeting do
   @doc """
   Deletes a category.
 
+  Refuses with `{:error, :category_in_use}` while any transaction still
+  references it — this is the last line of defense, not the primary UX (the
+  Categories page checks `category_in_use?/2` up front to grey the button
+  out), but a delete request racing a transaction created in another tab
+  must not orphan that transaction's `category_id`.
+
   ## Examples
 
       iex> delete_category(scope, category)
       {:ok, %Category{}}
+
+      iex> delete_category(scope, category_in_use)
+      {:error, :category_in_use}
 
       iex> delete_category(scope, category)
       {:error, %Ecto.Changeset{}}
@@ -123,11 +123,40 @@ defmodule BudgetPlanningApp.Budgeting do
   def delete_category(%Scope{} = scope, %Category{} = category) do
     true = category.user_id == scope.user.id
 
-    with {:ok, category = %Category{}} <-
-           Repo.delete(category) do
-      broadcast_category(scope, {:deleted, category})
-      {:ok, category}
+    if category_in_use?(scope, category) do
+      {:error, :category_in_use}
+    else
+      with {:ok, category = %Category{}} <-
+             Repo.delete(category) do
+        broadcast_category(scope, {:deleted, category})
+        {:ok, category}
+      end
     end
+  end
+
+  @doc """
+  Returns true if any transaction still references this category.
+  """
+  def category_in_use?(%Scope{} = scope, %Category{} = category) do
+    true = category.user_id == scope.user.id
+
+    Transaction
+    |> where([t], t.category_id == ^category.id)
+    |> Repo.exists?()
+  end
+
+  @doc """
+  Returns the set of category ids that have at least one transaction, for
+  this user. Used by the Categories page to grey out delete for every row in
+  one query instead of one `category_in_use?/2` call per row.
+  """
+  def category_ids_in_use(%Scope{} = scope) do
+    Transaction
+    |> where([t], t.user_id == ^scope.user.id)
+    |> distinct(true)
+    |> select([t], t.category_id)
+    |> Repo.all()
+    |> MapSet.new()
   end
 
   @doc """
@@ -144,8 +173,6 @@ defmodule BudgetPlanningApp.Budgeting do
 
     Category.changeset(category, attrs, scope)
   end
-
-  alias BudgetPlanningApp.Budgeting.Transaction
 
   @default_categories [
     {"Salary", :income, :salary},
@@ -168,26 +195,173 @@ defmodule BudgetPlanningApp.Budgeting do
     end)
   end
 
+  @transactions_per_page 30
+
   @doc """
-  Returns all of a user's transactions, most-recent first, with their
-  category preloaded. Used for the Transactions tab's full ledger view.
+  The default number of transactions per page, exposed so callers (e.g. the
+  Transactions LiveView) never need to hardcode it themselves.
   """
-  def list_transactions_for_all_time(%Scope{} = scope) do
-    Transaction
-    |> where([t], t.user_id == ^scope.user.id)
-    |> order_by([t], desc: t.date, desc: t.id)
-    |> preload(:category)
-    |> Repo.all()
+  def transactions_per_page, do: @transactions_per_page
+
+  @doc """
+  Returns one page of a user's transactions, most-recent first, with their
+  category preloaded, plus the pagination info needed to render Prev/Next
+  controls and a "Showing X-Y of Z" range. `page` is 1-indexed and clamped
+  into `1..total_pages`, so an out-of-range page (e.g. a stale `?page=` in
+  the URL) still returns a valid page rather than an empty result. Pass
+  `:all` as `per_page` to bypass pagination and return every transaction.
+
+  `filters` is an optional map of raw string values straight off `?query=`
+  params (see `TransactionsLive`) — `"type"`, `"category_id"`, `"date_from"`,
+  `"date_to"`, `"search"` (a case-insensitive description substring match).
+  Any key that's missing, blank, or fails to parse is simply not applied
+  rather than raising, since these come straight from the URL and a stale or
+  hand-edited query string is expected to degrade to "no filter", not 500.
+
+  ## Examples
+
+      iex> list_transactions_page(scope, 1)
+      %{transactions: [%Transaction{}, ...], page: 1, total_pages: 3,
+        total_count: 62, per_page: 30, range_start: 1, range_end: 30}
+
+      iex> list_transactions_page(scope, 1, :all)
+      %{transactions: [%Transaction{}, ...], page: 1, total_pages: 1,
+        total_count: 62, per_page: :all, range_start: 1, range_end: 62}
+
+      iex> list_transactions_page(scope, 1, :all, %{"type" => "expense"})
+      %{transactions: [%Transaction{type: :expense}, ...], ...}
+
+  """
+  def list_transactions_page(scope, page, per_page \\ @transactions_per_page, filters \\ %{})
+
+  def list_transactions_page(%Scope{} = scope, _page, :all, filters) do
+    # Fine at real-world scale for this app today: "View all" means one
+    # query pulling every row for this user into memory. If this ledger
+    # ever grew into the thousands of transactions, that stops being free.
+    # Not wiring in a cap now since nothing needs it yet, but if it ever
+    # does, the fix is a hard ceiling here rather than turning "View all"
+    # into real streaming pagination (overkill for a personal ledger):
+    #
+    #   @view_all_cap 500
+    #   if total_count > @view_all_cap do
+    #     # either raise the per-page limit to @view_all_cap instead of
+    #     # unlimited, or keep per_page: :all but slice `transactions` to
+    #     # @view_all_cap and surface a flash/warning that it's truncated.
+    #   end
+    total_count = count_transactions(scope, filters)
+
+    transactions =
+      Transaction
+      |> where([t], t.user_id == ^scope.user.id)
+      |> apply_transaction_filters(filters)
+      |> order_by([t], desc: t.date, desc: t.id)
+      |> preload(:category)
+      |> Repo.all()
+
+    %{
+      transactions: transactions,
+      page: 1,
+      total_pages: 1,
+      total_count: total_count,
+      per_page: :all,
+      range_start: if(total_count > 0, do: 1, else: 0),
+      range_end: total_count
+    }
   end
 
-  @doc """
-  Returns the list of transactions for the given user, year, and month,
-  ordered most-recent first, with their category preloaded.
-  """
-  def list_transactions_for_month(%Scope{} = scope, year, month) do
-    {:ok, start_date} = Date.new(year, month, 1)
-    end_date = Date.end_of_month(start_date)
+  def list_transactions_page(%Scope{} = scope, page, per_page, filters)
+      when is_integer(page) and is_integer(per_page) do
+    total_count = count_transactions(scope, filters)
+    total_pages = max(ceil(total_count / per_page), 1)
+    page = page |> max(1) |> min(total_pages)
 
+    transactions =
+      Transaction
+      |> where([t], t.user_id == ^scope.user.id)
+      |> apply_transaction_filters(filters)
+      |> order_by([t], desc: t.date, desc: t.id)
+      |> limit(^per_page)
+      |> offset(^((page - 1) * per_page))
+      |> preload(:category)
+      |> Repo.all()
+
+    %{
+      transactions: transactions,
+      page: page,
+      total_pages: total_pages,
+      total_count: total_count,
+      per_page: per_page,
+      range_start: if(total_count > 0, do: (page - 1) * per_page + 1, else: 0),
+      range_end: min(page * per_page, total_count)
+    }
+  end
+
+  defp count_transactions(%Scope{} = scope, filters) do
+    Transaction
+    |> where([t], t.user_id == ^scope.user.id)
+    |> apply_transaction_filters(filters)
+    |> Repo.aggregate(:count)
+  end
+
+  @transaction_types ["income", "expense"]
+
+  defp apply_transaction_filters(query, filters) do
+    query
+    |> filter_by_type(Map.get(filters, "type"))
+    |> filter_by_category(Map.get(filters, "category_id"))
+    |> filter_by_date_from(Map.get(filters, "date_from"))
+    |> filter_by_date_to(Map.get(filters, "date_to"))
+    |> filter_by_search(Map.get(filters, "search"))
+  end
+
+  defp filter_by_type(query, type) when type in @transaction_types do
+    where(query, [t], t.type == ^String.to_existing_atom(type))
+  end
+
+  defp filter_by_type(query, _type), do: query
+
+  defp filter_by_category(query, category_id) when is_binary(category_id) do
+    case Integer.parse(category_id) do
+      {id, ""} -> where(query, [t], t.category_id == ^id)
+      _ -> query
+    end
+  end
+
+  defp filter_by_category(query, _category_id), do: query
+
+  defp filter_by_date_from(query, date) when is_binary(date) do
+    case Date.from_iso8601(date) do
+      {:ok, parsed} -> where(query, [t], t.date >= ^parsed)
+      _ -> query
+    end
+  end
+
+  defp filter_by_date_from(query, _date), do: query
+
+  defp filter_by_date_to(query, date) when is_binary(date) do
+    case Date.from_iso8601(date) do
+      {:ok, parsed} -> where(query, [t], t.date <= ^parsed)
+      _ -> query
+    end
+  end
+
+  defp filter_by_date_to(query, _date), do: query
+
+  defp filter_by_search(query, search) when is_binary(search) do
+    case String.trim(search) do
+      "" -> query
+      trimmed -> where(query, [t], ilike(t.description, ^"%#{trimmed}%"))
+    end
+  end
+
+  defp filter_by_search(query, _search), do: query
+
+  @doc """
+  Returns the list of transactions for the given user between `start_date`
+  and `end_date` (inclusive), ordered most-recent first, with their category
+  preloaded. Used for the dashboard calendar's date/range selection.
+  """
+  def list_transactions_for_range(%Scope{} = scope, %Date{} = start_date, %Date{} = end_date) do
     Transaction
     |> where([t], t.user_id == ^scope.user.id)
     |> where([t], t.date >= ^start_date and t.date <= ^end_date)
@@ -201,7 +375,21 @@ defmodule BudgetPlanningApp.Budgeting do
   breakdowns (budget vs actual) for the given user, year, and month.
   """
   def monthly_summary(%Scope{} = scope, year, month) do
-    transactions = list_transactions_for_month(scope, year, month)
+    {:ok, start_date} = Date.new(year, month, 1)
+    end_date = Date.end_of_month(start_date)
+    summary_for_range(scope, start_date, end_date)
+  end
+
+  @doc """
+  Returns the same income/expense/balance/group summary as
+  `monthly_summary/3`, but scoped to an arbitrary inclusive date range
+  instead of a calendar month. Budget figures still reflect each category's
+  full monthly `default_budget` — only the actual (transaction-sourced)
+  totals are scoped to the range. Used by the dashboard's calendar
+  date/range selection.
+  """
+  def summary_for_range(%Scope{} = scope, %Date{} = start_date, %Date{} = end_date) do
+    transactions = list_transactions_for_range(scope, start_date, end_date)
     categories = list_categories(scope)
 
     income_total =
@@ -250,22 +438,9 @@ defmodule BudgetPlanningApp.Budgeting do
     Enum.reduce(transactions, Decimal.new(0), &Decimal.add(&1.amount, &2))
   end
 
-  @doc """
-  Subscribes to scoped notifications about any transaction changes.
-
-  The broadcasted messages match the pattern:
-
-    * {:created, %Transaction{}}
-    * {:updated, %Transaction{}}
-    * {:deleted, %Transaction{}}
-
-  """
-  def subscribe_transactions(%Scope{} = scope) do
-    key = scope.user.id
-
-    Phoenix.PubSub.subscribe(BudgetPlanningApp.PubSub, "user:#{key}:transactions")
-  end
-
+  # See the comment on broadcast_category/2 above — same situation:
+  # {:created | :updated | :deleted, %Transaction{}} on
+  # "user:#{id}:transactions", with nothing subscribed yet.
   defp broadcast_transaction(%Scope{} = scope, message) do
     key = scope.user.id
 

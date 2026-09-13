@@ -6,7 +6,8 @@ defmodule BudgetPlanningApp.Accounts.UserNotifier do
 
   # Delivers the email using the application mailer.
   defp deliver(recipient, subject, body) do
-    from_email = Application.get_env(:budget_planning_app, :mailer_from_email, "contact@example.com")
+    from_email =
+      Application.get_env(:budget_planning_app, :mailer_from_email, "contact@example.com")
 
     email =
       new()
@@ -35,6 +36,32 @@ defmodule BudgetPlanningApp.Accounts.UserNotifier do
     #{url}
 
     If you didn't request this change, please ignore this.
+
+    ==============================
+    """)
+  end
+
+  @doc """
+  Tell a user an admin has approved their account.
+
+  Deliberately not a magic link. Approval and authentication are separate
+  moments: a token minted when the admin clicks Approve would almost always
+  have passed its 15-minute window before the person read the mail, so this
+  points at the log-in page and lets them ask for a fresh link themselves.
+  """
+  def deliver_account_approved(user, url) do
+    deliver(user.email, "Your account has been approved", """
+
+    ==============================
+
+    Hi #{user.email},
+
+    An administrator has approved your Budget Planner account. You can log in
+    here:
+
+    #{url}
+
+    Choose "Log in with email" and we will send you a link.
 
     ==============================
     """)

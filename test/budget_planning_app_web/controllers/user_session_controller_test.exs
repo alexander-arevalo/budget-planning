@@ -5,7 +5,9 @@ defmodule BudgetPlanningAppWeb.UserSessionControllerTest do
   alias BudgetPlanningApp.Accounts
 
   setup do
-    %{unconfirmed_user: unconfirmed_user_fixture(), user: user_fixture()}
+    # Approved but not yet confirmed: these tests cover the confirmation and
+    # log-in flows, not the admin approval gate.
+    %{unconfirmed_user: approve_user(unconfirmed_user_fixture()), user: user_fixture()}
   end
 
   describe "POST /users/log-in - email and password" do
@@ -112,13 +114,17 @@ defmodule BudgetPlanningAppWeb.UserSessionControllerTest do
 
       assert Accounts.get_user!(user.id).confirmed_at
 
-      # Now do a logged in request and assert on the menu
+      # This account came in through a magic link and has no password, so the
+      # app sends it to set one before anything else is reachable.
       conn = get(conn, ~p"/")
       assert redirected_to(conn) == ~p"/dashboard"
       conn = get(conn, ~p"/dashboard")
+      assert redirected_to(conn) == ~p"/users/set-password"
+
+      conn = get(conn, ~p"/users/set-password")
       response = html_response(conn, 200)
+      assert response =~ "Set your password"
       assert response =~ user.email
-      assert response =~ ~p"/users/settings"
       assert response =~ ~p"/users/log-out"
     end
 

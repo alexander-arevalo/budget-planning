@@ -3,6 +3,7 @@ defmodule BudgetPlanningApp.Savings.SavingsGoal do
   import Ecto.Changeset
 
   alias BudgetPlanningApp.Savings.SavingsPlan
+  alias BudgetPlanningApp.Validations
 
   @colors ~w(pink blue teal orange purple amber rose emerald)
 
@@ -26,6 +27,7 @@ defmodule BudgetPlanningApp.Savings.SavingsGoal do
     |> cast(attrs, [:name, :goal_amount, :start_date, :end_date, :color])
     |> validate_required([:name, :goal_amount, :start_date, :end_date, :color])
     |> validate_number(:goal_amount, greater_than: 0)
+    |> Validations.validate_money_scale(:goal_amount)
     |> validate_inclusion(:color, @colors)
     |> validate_end_date_after_start_date()
     |> put_change(:user_id, user_scope.user.id)
