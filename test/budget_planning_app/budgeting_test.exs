@@ -88,6 +88,37 @@ defmodule BudgetPlanningApp.BudgetingTest do
       assert category == Budgeting.get_category!(scope, category.id)
     end
 
+    # W1: a negative budget can never be "over budget", so the dashboard's
+    # over-budget flag silently stopped working for that category.
+    test "create_category/2 rejects a negative default budget" do
+      scope = user_scope_fixture()
+      attrs = %{name: "Probe", kind: :expense, group: :bills, default_budget: "-250"}
+
+      assert {:error, changeset} = Budgeting.create_category(scope, attrs)
+      assert "must be greater than or equal to 0" in errors_on(changeset).default_budget
+      assert Budgeting.list_categories(scope) == []
+    end
+
+    test "update_category/3 rejects a negative or sub-cent default budget, accepts zero" do
+      scope = user_scope_fixture()
+      category = category_fixture(scope)
+
+      assert {:error, changeset} =
+               Budgeting.update_category(scope, category, %{default_budget: "-0.01"})
+
+      assert "must be greater than or equal to 0" in errors_on(changeset).default_budget
+
+      assert {:error, changeset} =
+               Budgeting.update_category(scope, category, %{default_budget: "10.999"})
+
+      assert "must have at most 2 decimal places" in errors_on(changeset).default_budget
+
+      assert {:ok, %Category{default_budget: zero}} =
+               Budgeting.update_category(scope, category, %{default_budget: "0"})
+
+      assert Decimal.eq?(zero, 0)
+    end
+
     # F2: flipping the type of a category that already has transactions left
     # those transactions on the wrong side of the dashboard.
     test "update_category/3 refuses changing the type of a category that has transactions" do

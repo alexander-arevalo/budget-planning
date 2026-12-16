@@ -2,6 +2,8 @@ defmodule BudgetPlanningApp.Budgeting.Category do
   use Ecto.Schema
   import Ecto.Changeset
 
+  alias BudgetPlanningApp.Validations
+
   schema "categories" do
     field :name, :string
     field :kind, Ecto.Enum, values: [:income, :expense]
@@ -34,6 +36,11 @@ defmodule BudgetPlanningApp.Budgeting.Category do
     |> cast(attrs, [:name, :kind, :group, :default_budget])
     |> validate_required([:name, :kind, :group])
     |> validate_group_matches_kind()
+    # Same rules as the other money fields, except that 0 is allowed ("no
+    # budget"). A negative budget can never be exceeded, so the dashboard's
+    # over-budget flag would silently never fire for that category.
+    |> validate_number(:default_budget, greater_than_or_equal_to: 0)
+    |> Validations.validate_money_scale(:default_budget)
     |> put_change(:user_id, user_scope.user.id)
   end
 
