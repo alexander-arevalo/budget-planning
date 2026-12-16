@@ -164,6 +164,50 @@ defmodule BudgetPlanningApp.BudgetingTest do
       assert {:error, %Ecto.Changeset{}} = Budgeting.create_transaction(scope, @invalid_attrs)
     end
 
+    test "create_transaction/2 refuses another account's category" do
+      scope = user_scope_fixture()
+      other_scope = user_scope_fixture()
+      foreign = category_fixture(other_scope, %{kind: :expense, group: :bills})
+
+      attrs = %{
+        type: :expense,
+        date: ~D[2026-08-29],
+        amount: "1",
+        category_id: foreign.id
+      }
+
+      assert {:error, changeset} = Budgeting.create_transaction(scope, attrs)
+      assert %{category_id: ["is invalid"]} = errors_on(changeset)
+      assert Budgeting.list_transactions(scope) == []
+      # nothing points at the other account's category, so its owner can still delete it
+      refute Budgeting.category_in_use?(other_scope, foreign)
+    end
+
+    test "update_transaction/3 refuses moving a transaction into another account's category" do
+      scope = user_scope_fixture()
+      other_scope = user_scope_fixture()
+      transaction = transaction_fixture(scope)
+      foreign = category_fixture(other_scope)
+
+      assert {:error, changeset} =
+               Budgeting.update_transaction(scope, transaction, %{category_id: foreign.id})
+
+      assert %{category_id: ["is invalid"]} = errors_on(changeset)
+      assert Budgeting.get_transaction!(scope, transaction.id) == transaction
+    end
+
+    test "change_transaction/3 flags another account's category while the form is edited" do
+      scope = user_scope_fixture()
+      foreign = category_fixture(user_scope_fixture())
+
+      changeset =
+        Budgeting.change_transaction(scope, %Transaction{user_id: scope.user.id}, %{
+          category_id: foreign.id
+        })
+
+      assert "is invalid" in errors_on(changeset).category_id
+    end
+
     test "update_transaction/3 with valid data updates the transaction" do
       scope = user_scope_fixture()
       transaction = transaction_fixture(scope)
