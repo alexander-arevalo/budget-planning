@@ -314,8 +314,10 @@ defmodule BudgetPlanningAppWeb.UserLive.Settings do
   def handle_event("update_custom_theme", params, socket) do
     user = socket.assigns.current_scope.user
 
+    reset? = params["reset"] == "true"
+
     colors =
-      if params["reset"] == "true",
+      if reset?,
         do: Theming.defaults(),
         else: Theming.normalize(params["custom_theme"] || %{})
 
@@ -325,8 +327,14 @@ defmodule BudgetPlanningAppWeb.UserLive.Settings do
         # block with these colors lives in root.html.heex, which only
         # renders once per HTTP connection — a LiveView patch/navigate
         # wouldn't re-run it, so this forces a real page load to pick up
-        # the change.
-        {:noreply, redirect(socket, to: ~p"/users/settings")}
+        # the change. The flash travels with the redirect, so the reloaded
+        # page confirms the save like the other Settings sections do.
+        message = if reset?, do: "Theme reset to the default colours.", else: "Theme saved."
+
+        {:noreply,
+         socket
+         |> put_flash(:info, message)
+         |> redirect(to: ~p"/users/settings")}
 
       {:error, _changeset} ->
         {:noreply, put_flash(socket, :error, "Could not save theme — invalid color values.")}

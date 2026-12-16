@@ -160,6 +160,41 @@ defmodule BudgetPlanningAppWeb.UserLive.SettingsTest do
     end
   end
 
+  # Regression (W2): saving the custom theme reloaded the page silently, while
+  # every other Settings section confirms with a message.
+  describe "custom theme form" do
+    setup %{conn: conn} do
+      user = user_fixture()
+      %{conn: log_in_user(conn, user), user: user}
+    end
+
+    test "confirms a saved theme after the reload", %{conn: conn, user: user} do
+      {:ok, lv, _html} = live(conn, ~p"/users/settings")
+
+      result =
+        lv
+        |> form("#custom_theme_form", custom_theme: %{"primary" => "#1d4ed8"})
+        |> render_submit()
+
+      # a full redirect (so the root layout re-renders the colours), which
+      # LiveViewTest follows as a plain GET
+      {:ok, reloaded} = follow_redirect(result, conn, ~p"/users/settings")
+      assert Phoenix.Flash.get(reloaded.assigns.flash, :info) == "Theme saved."
+      assert Accounts.get_user!(user.id).custom_theme["primary"] == "#1d4ed8"
+    end
+
+    test "confirms a reset to the default colours", %{conn: conn} do
+      {:ok, lv, _html} = live(conn, ~p"/users/settings")
+
+      result = lv |> form("#custom_theme_form") |> render_submit(%{"reset" => "true"})
+
+      {:ok, reloaded} = follow_redirect(result, conn, ~p"/users/settings")
+
+      assert Phoenix.Flash.get(reloaded.assigns.flash, :info) ==
+               "Theme reset to the default colours."
+    end
+  end
+
   describe "confirm email" do
     setup %{conn: conn} do
       user = user_fixture()
