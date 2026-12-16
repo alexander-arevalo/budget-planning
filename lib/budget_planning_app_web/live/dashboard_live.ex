@@ -172,7 +172,11 @@ defmodule BudgetPlanningAppWeb.DashboardLive do
         %{day: day, date: Date.new!(year, month, day), blank?: false}
       end)
 
-    blanks = Enum.map(1..lead_blanks, fn _ -> %{day: nil, date: nil, blank?: true} end)
+    # List.duplicate, not Enum.map(1..lead_blanks, ...): for a month starting on
+    # a Sunday lead_blanks is 0, and 1..0 is a *descending* range [1, 0] in
+    # Elixir, which produced two blanks and pushed the whole month two columns
+    # right.
+    blanks = List.duplicate(%{day: nil, date: nil, blank?: true}, lead_blanks)
 
     (blanks ++ days)
     |> Enum.chunk_every(
@@ -276,7 +280,7 @@ defmodule BudgetPlanningAppWeb.DashboardLive do
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div class="lg:col-span-1 rounded-xl border border-base-300 bg-base-100 p-4">
             <h2 class="font-semibold mb-3">{month_name(@month)} {@year}</h2>
-            <div class="grid grid-cols-7 gap-1 text-center text-xs">
+            <div id="calendar-grid" class="grid grid-cols-7 gap-1 text-center text-xs">
               <div :for={d <- ~w(Sun Mon Tue Wed Thu Fri Sat)} class="font-semibold opacity-60 py-1">
                 {d}
               </div>

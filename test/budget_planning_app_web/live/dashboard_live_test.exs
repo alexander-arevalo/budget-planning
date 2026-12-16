@@ -142,6 +142,37 @@ defmodule BudgetPlanningAppWeb.DashboardLiveTest do
       html = lv |> element("button[aria-label='Next month']") |> render_click()
       refute html =~ "Showing totals for"
     end
+
+    # Regression: months starting on a Sunday used to render two days late
+    # (1..0 is a descending range in Elixir, so "no lead blanks" became two).
+    # 14 consecutive months always include at least one Sunday start.
+    test "day 1 sits under its real weekday every month, including Sunday starts", %{
+      conn: conn,
+      user: user
+    } do
+      first = user |> User.local_today() |> Date.beginning_of_month()
+      months = Enum.map(0..13, &Date.shift(first, month: &1))
+      assert Enum.any?(months, &(Date.day_of_week(&1) == 7))
+
+      {:ok, lv, html} = live(conn, ~p"/dashboard")
+
+      Enum.reduce(months, html, fn month, html ->
+        assert calendar_column_of_day_one(html) == Date.day_of_week(month, :sunday) - 1,
+               "#{Calendar.strftime(month, "%B %Y")}: day 1 is under the wrong weekday"
+
+        lv |> element("button[aria-label='Next month']") |> render_click()
+      end)
+    end
+  end
+
+  # 0 = Sun .. 6 = Sat: which column of #calendar-grid holds day 1 (the first
+  # 7 children are the weekday headers).
+  defp calendar_column_of_day_one(html) do
+    html
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#calendar-grid > div")
+    |> Enum.drop(7)
+    |> Enum.find_index(&(Enum.count(LazyHTML.query(&1, "button[phx-value-day='1']")) == 1))
   end
 
   describe "calendar selection" do
