@@ -88,6 +88,42 @@ defmodule BudgetPlanningApp.BudgetingTest do
       assert category == Budgeting.get_category!(scope, category.id)
     end
 
+    # F2: flipping the type of a category that already has transactions left
+    # those transactions on the wrong side of the dashboard.
+    test "update_category/3 refuses changing the type of a category that has transactions" do
+      scope = user_scope_fixture()
+      category = category_fixture(scope, %{name: "Electricity", kind: :expense, group: :bills})
+      transaction_fixture(scope, %{type: :expense, category_id: category.id})
+
+      assert {:error, changeset} =
+               Budgeting.update_category(scope, category, %{kind: :income, group: :salary})
+
+      assert "can't be changed while the category has transactions" in errors_on(changeset).kind
+      assert Budgeting.get_category!(scope, category.id).kind == :expense
+    end
+
+    test "change_category/3 flags that type change while the form is being edited" do
+      scope = user_scope_fixture()
+      category = category_fixture(scope, %{kind: :expense, group: :bills})
+      transaction_fixture(scope, %{type: :expense, category_id: category.id})
+
+      changeset = Budgeting.change_category(scope, category, %{kind: :income, group: :salary})
+      assert "can't be changed while the category has transactions" in errors_on(changeset).kind
+    end
+
+    test "update_category/3 still renames, regroups and re-budgets a category that has transactions" do
+      scope = user_scope_fixture()
+      category = category_fixture(scope, %{kind: :expense, group: :bills})
+      transaction_fixture(scope, %{type: :expense, category_id: category.id})
+
+      assert {:ok, %Category{name: "Power", group: :debt, kind: :expense}} =
+               Budgeting.update_category(scope, category, %{
+                 name: "Power",
+                 group: :debt,
+                 default_budget: "10"
+               })
+    end
+
     test "delete_category/2 deletes the category" do
       scope = user_scope_fixture()
       category = category_fixture(scope)
@@ -208,12 +244,38 @@ defmodule BudgetPlanningApp.BudgetingTest do
       assert "is invalid" in errors_on(changeset).category_id
     end
 
+    # F2 (same defect, transaction side): a transaction's type has to match
+    # its category's kind, or the dashboard's type totals and its
+    # per-category tables stop adding up.
+    test "create_transaction/2 refuses a category of the other type" do
+      scope = user_scope_fixture()
+      salary = category_fixture(scope, %{kind: :income, group: :salary})
+      attrs = %{type: :expense, date: ~D[2026-08-29], amount: "1", category_id: salary.id}
+
+      assert {:error, changeset} = Budgeting.create_transaction(scope, attrs)
+      assert "doesn't match the transaction type" in errors_on(changeset).category_id
+      assert Budgeting.list_transactions(scope) == []
+    end
+
+    test "update_transaction/3 refuses switching the type while keeping a category of the old type" do
+      scope = user_scope_fixture()
+      transaction = transaction_fixture(scope, %{type: :income})
+
+      assert {:error, changeset} =
+               Budgeting.update_transaction(scope, transaction, %{type: :expense})
+
+      assert "doesn't match the transaction type" in errors_on(changeset).category_id
+      assert Budgeting.get_transaction!(scope, transaction.id) == transaction
+    end
+
     test "update_transaction/3 with valid data updates the transaction" do
       scope = user_scope_fixture()
       transaction = transaction_fixture(scope)
+      expense_category = category_fixture(scope, %{kind: :expense, group: :bills})
 
       update_attrs = %{
         type: :expense,
+        category_id: expense_category.id,
         date: ~D[2026-08-30],
         description: "some updated description",
         amount: "456.7"

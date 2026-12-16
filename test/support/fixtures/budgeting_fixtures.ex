@@ -31,14 +31,21 @@ defmodule BudgetPlanningApp.BudgetingFixtures do
         category_fixture(scope, %{kind: :income, group: :salary}).id
       end)
 
+    # A transaction's type has to match its category's kind, so unless the
+    # test sets one, the type comes from the category.
+    type =
+      Map.get_lazy(attrs, :type, fn ->
+        BudgetPlanningApp.Budgeting.get_category!(scope, category_id).kind
+      end)
+
     attrs =
       attrs
-      |> Map.delete(:category_id)
+      |> Map.drop([:category_id, :type])
       |> Enum.into(%{
         amount: "120.5",
         date: ~D[2026-08-29],
         description: "some description",
-        type: :income,
+        type: type,
         category_id: category_id
       })
 

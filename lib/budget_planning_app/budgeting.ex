@@ -93,6 +93,7 @@ defmodule BudgetPlanningApp.Budgeting do
     with {:ok, category = %Category{}} <-
            category
            |> Category.changeset(attrs, scope)
+           |> lock_kind_while_in_use(scope, category)
            |> Repo.update() do
       broadcast_category(scope, {:updated, category})
       {:ok, category}
@@ -171,7 +172,29 @@ defmodule BudgetPlanningApp.Budgeting do
   def change_category(%Scope{} = scope, %Category{} = category, attrs \\ %{}) do
     true = category.user_id == scope.user.id
 
-    Category.changeset(category, attrs, scope)
+    category
+    |> Category.changeset(attrs, scope)
+    |> lock_kind_while_in_use(scope, category)
+  end
+
+  # Each transaction stores its own type. The dashboard totals income and
+  # expense by that type, but breaks expenses down by the category's kind
+  # and group. Flipping the kind of a category that already has transactions
+  # puts them on the wrong side, and the two views stop adding up. Renaming,
+  # regrouping within the kind and changing the budget are all still fine.
+  # A new category (no id yet) can't have transactions, so it's skipped.
+  defp lock_kind_while_in_use(changeset, _scope, %Category{id: nil}), do: changeset
+
+  defp lock_kind_while_in_use(changeset, scope, %Category{} = category) do
+    if Ecto.Changeset.changed?(changeset, :kind) and category_in_use?(scope, category) do
+      Ecto.Changeset.add_error(
+        changeset,
+        :kind,
+        "can't be changed while the category has transactions"
+      )
+    else
+      changeset
+    end
   end
 
   @default_categories [
