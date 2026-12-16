@@ -57,15 +57,21 @@ defmodule BudgetPlanningAppWeb.CoreComponents do
   def flash(assigns) do
     assigns = assign_new(assigns, :id, fn -> "flash-#{assigns.kind}" end)
 
+    # Bottom-right, not top-right: every page header keeps its main button
+    # (Add Category, Add Transaction, New Goal, the month arrows) in the top
+    # right corner, and a toast there covered it (F6). Info toasts also close
+    # themselves; errors stay until closed so they can't be missed.
     ~H"""
     <div
       :if={msg = render_slot(@inner_block) || Phoenix.Flash.get(@flash, @kind)}
       id={@id}
       phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
       role="alert"
-      class="toast toast-top toast-end z-50"
+      class="toast toast-bottom toast-end z-50"
       {@rest}
     >
+      <%!-- On a child because HEEx only resolves a literal phx-hook=".Name" --%>
+      <span :if={@kind == :info} id={"#{@id}-auto-dismiss"} phx-hook=".AutoDismiss" hidden></span>
       <div class={[
         "alert w-80 sm:w-96 max-w-80 sm:max-w-96 text-wrap",
         @kind == :info && "alert-info",
@@ -83,6 +89,24 @@ defmodule BudgetPlanningAppWeb.CoreComponents do
         </button>
       </div>
     </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".AutoDismiss">
+      // Closes the toast after a few seconds the same way a click does (the
+      // toast's phx-click clears the flash on the server and hides it), so
+      // the server and the page agree. Hovering pauses the countdown.
+      export default {
+        mounted() {
+          const toast = this.el.closest("[role=alert]")
+          const start = () => {
+            clearTimeout(this.timer)
+            this.timer = setTimeout(() => toast.click(), 5000)
+          }
+          toast.addEventListener("mouseenter", () => clearTimeout(this.timer))
+          toast.addEventListener("mouseleave", start)
+          start()
+        },
+        destroyed() { clearTimeout(this.timer) }
+      }
+    </script>
     """
   end
 
