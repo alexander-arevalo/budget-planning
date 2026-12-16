@@ -1,0 +1,8 @@
+# Check text files out with LF line endings on every platform. With
+# core.autocrlf=true (the Git for Windows default) git rewrote files to CRLF
+# whenever it checked them out (checkout, stash pop, switch), and
+# `mix format --check-formatted` then failed on the whole file.
+* text=auto eol=lf
+
+# The release's Windows scripts need CRLF to run reliably under cmd.exe.
+*.bat text eol=crlf

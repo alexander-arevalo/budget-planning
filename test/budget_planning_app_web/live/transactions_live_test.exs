@@ -248,6 +248,7 @@ defmodule BudgetPlanningAppWeb.TransactionsLiveTest do
       transaction = transaction_fixture(scope, %{category_id: category.id})
 
       {:ok, lv, _html} = live(conn, ~p"/transactions")
+
       lv
       |> element("button[phx-click=request_delete][phx-value-id='#{transaction.id}']")
       |> render_click()
