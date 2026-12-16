@@ -78,10 +78,15 @@ defmodule BudgetPlanningAppWeb.TransactionsLive do
   def handle_event("new", _params, socket) do
     scope = socket.assigns.current_scope
 
+    # The type must be set here, to the same value as selected_type below.
+    # Left nil, the Type select has no selected option, so the browser shows
+    # (and later submits) its first option, Income, while the Category list
+    # is built for Expense (F3).
     changeset =
       Budgeting.change_transaction(scope, %Transaction{
         user_id: scope.user.id,
-        date: User.local_today(scope.user)
+        date: User.local_today(scope.user),
+        type: :expense
       })
 
     {:noreply,
