@@ -341,29 +341,40 @@ defmodule BudgetPlanningAppWeb.CoreComponents do
 
   @doc """
   Formats a `Decimal` as a money string with thousands separators and
-  exactly 2 decimal places, e.g. `Decimal.new("1234.5")` -> `"1,234.50"`.
+  exactly 2 decimal places, e.g. `Decimal.new("1234.5")` -> `"1,234.50"` and
+  `Decimal.new("-1500")` -> `"-1,500.00"`.
   Shared across the Dashboard, Transactions, and Savings pages so a given
   amount reads the same everywhere instead of each page rolling its own
   (previously: Dashboard added commas, Transactions and Savings didn't).
   """
   def format_money(decimal) do
-    decimal
-    |> Decimal.round(2)
-    |> Decimal.to_string(:normal)
-    |> then(fn str ->
-      [whole, cents] = String.split(str <> ".00", ".") |> Enum.take(2)
+    rounded = Decimal.round(decimal, 2)
 
+    # Group the digits of the absolute value only, then put the sign back in
+    # front. Grouping the signed string treated "-" as a digit ("-500" became
+    # "-,500.00"), and parsing a whole part of "-0" as an integer dropped the
+    # sign ("-0.50" became "0.50"). Decimal.negative?/1 is false for -0.00, so
+    # an amount that rounds to zero never shows as "-0.00".
+    sign = if Decimal.negative?(rounded), do: "-", else: ""
+
+    [whole, cents] =
+      rounded
+      |> Decimal.abs()
+      |> Decimal.to_string(:normal)
+      |> Kernel.<>(".00")
+      |> String.split(".")
+      |> Enum.take(2)
+
+    grouped =
       whole
-      |> String.to_integer()
-      |> Integer.to_charlist()
+      |> String.to_charlist()
       |> Enum.reverse()
       |> Enum.chunk_every(3)
       |> Enum.map(&Enum.reverse/1)
       |> Enum.reverse()
-      |> Enum.map(&to_string/1)
       |> Enum.join(",")
-      |> Kernel.<>("." <> String.pad_trailing(String.slice(cents, 0, 2), 2, "0"))
-    end)
+
+    sign <> grouped <> "." <> String.pad_trailing(String.slice(cents, 0, 2), 2, "0")
   end
 
   @doc """
