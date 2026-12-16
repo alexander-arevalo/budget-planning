@@ -247,5 +247,19 @@ defmodule BudgetPlanningAppWeb.SavingsLiveTest do
 
       assert updated_plan.saved
     end
+
+    # Regression (F7): whether "Plan & Track" is open lives only in the
+    # browser, so every re-render after a tick dropped the `open` attribute
+    # and collapsed the panel. The panel now tells LiveView to leave that
+    # attribute alone; the browser test checks the panel really stays open.
+    test "the Plan & Track panel keeps its open state across re-renders", %{
+      conn: conn,
+      scope: scope
+    } do
+      goal = savings_goal_fixture(scope)
+      {:ok, lv, _html} = live(conn, ~p"/savings")
+
+      assert has_element?(lv, "details#goal-#{goal.id}-plan[phx-mounted*=ignore_attrs]")
+    end
   end
 end

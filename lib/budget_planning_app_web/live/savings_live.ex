@@ -304,7 +304,15 @@ defmodule BudgetPlanningAppWeb.SavingsLive do
           <span>₱{format_money(@remaining)} left</span>
         </div>
 
-        <details class="mt-2">
+        <%!-- Whether the panel is open lives only in the browser. Without
+             ignore_attributes, every re-render (e.g. after ticking a month)
+             patches the element back to the server markup, which has no
+             `open`, and the panel collapses (F7). --%>
+        <details
+          id={"goal-#{@goal.id}-plan"}
+          class="mt-2"
+          phx-mounted={JS.ignore_attributes("open")}
+        >
           <summary class="cursor-pointer text-sm font-semibold opacity-70 hover:opacity-100">
             Plan &amp; Track
           </summary>
