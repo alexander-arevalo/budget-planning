@@ -59,3 +59,20 @@ The [`Dockerfile`](Dockerfile) builds a production release. It expects
 [`lib/budget_planning_app/release.ex`](lib/budget_planning_app/release.ex).
 For a non-Docker deployment, see the
 [Phoenix deployment guides](https://phoenix.hexdocs.pm/deployment.html).
+
+Production also needs `SENDGRID_API_KEY` and `MAILER_FROM_EMAIL` (sign-in links
+are sent by email), and, for the first deployment, `ADMIN_EMAIL`.
+
+### First admin
+
+New accounts wait for an administrator's approval, so a fresh database needs
+its first admin from somewhere: set `ADMIN_EMAIL` to the owner's address.
+When the app starts and finds no admin, it makes that account an approved
+admin, creating it if nobody has registered with that email yet. Then:
+
+1. Open the log-in page and use **Log in with email** with that address.
+2. Follow the link in the email; the app asks you to set a password.
+3. You're in, with the **Admin** page for approving everyone else.
+
+Once any admin exists the setting is ignored, so it is safe to leave in place.
+See [`lib/budget_planning_app/admin_bootstrap.ex`](lib/budget_planning_app/admin_bootstrap.ex).

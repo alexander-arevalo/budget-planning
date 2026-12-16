@@ -80,6 +80,57 @@ defmodule BudgetPlanningApp.Accounts do
     |> Repo.insert()
   end
 
+  @doc """
+  Gives a fresh installation its first administrator.
+
+  New accounts start out pending, and only an admin can approve an account or
+  grant admin rights, so an empty database has no way in. Given the owner's
+  email (the `ADMIN_EMAIL` setting, applied at boot by
+  `BudgetPlanningApp.AdminBootstrap`), this approves that account and makes it
+  an admin, creating it first if nobody has registered with that email yet.
+
+  It only acts while **no admin exists at all**: once the first admin is in
+  place the setting has no further effect, so leaving it set can never
+  re-promote anyone or undo a later revoke.
+
+  Returns `:skipped` for a blank email, `{:ok, :admin_exists}`,
+  `{:ok, {:created, user}}`, `{:ok, {:promoted, user}}`, or
+  `{:error, changeset}` (e.g. a malformed email).
+  """
+  def ensure_first_admin(email) when is_binary(email) do
+    email = String.trim(email)
+
+    cond do
+      email == "" ->
+        :skipped
+
+      Repo.exists?(from u in User, where: u.is_admin) ->
+        {:ok, :admin_exists}
+
+      user = get_user_by_email(email) ->
+        with {:ok, user} <- user |> make_first_admin() |> Repo.update() do
+          {:ok, {:promoted, user}}
+        end
+
+      true ->
+        with {:ok, user} <-
+               %User{}
+               |> User.email_changeset(%{email: email})
+               |> make_first_admin()
+               |> Repo.insert() do
+          {:ok, {:created, user}}
+        end
+    end
+  end
+
+  def ensure_first_admin(nil), do: :skipped
+
+  defp make_first_admin(user_or_changeset) do
+    user_or_changeset
+    |> User.status_changeset("approved")
+    |> User.admin_changeset(true)
+  end
+
   ## Settings
 
   @doc """

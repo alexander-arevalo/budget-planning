@@ -389,6 +389,57 @@ defmodule BudgetPlanningApp.AccountsTest do
     end
   end
 
+  describe "ensure_first_admin/1" do
+    test "creates an approved admin when the database has no admin" do
+      email = unique_user_email()
+
+      assert {:ok, {:created, user}} = Accounts.ensure_first_admin(email)
+      assert user.email == email
+      assert user.is_admin
+      assert user.status == "approved"
+      assert user.approved_at
+      # No password yet: the owner signs in by emailed link and is asked to set one.
+      refute user.hashed_password
+    end
+
+    test "approves and promotes an account that already registered with that email" do
+      pending = pending_user_fixture()
+
+      assert {:ok, {:promoted, promoted}} =
+               Accounts.ensure_first_admin("  " <> String.upcase(pending.email) <> " ")
+
+      assert promoted.id == pending.id
+      assert promoted.is_admin
+      assert promoted.status == "approved"
+    end
+
+    test "does nothing once any admin exists" do
+      admin_fixture()
+      pending = pending_user_fixture()
+      new_email = unique_user_email()
+
+      assert {:ok, :admin_exists} = Accounts.ensure_first_admin(pending.email)
+      assert {:ok, :admin_exists} = Accounts.ensure_first_admin(new_email)
+
+      unchanged = Accounts.get_user!(pending.id)
+      assert unchanged.status == "pending"
+      refute unchanged.is_admin
+      refute Accounts.get_user_by_email(new_email)
+    end
+
+    test "skips a missing or blank email" do
+      assert Accounts.ensure_first_admin(nil) == :skipped
+      assert Accounts.ensure_first_admin("") == :skipped
+      assert Accounts.ensure_first_admin("   ") == :skipped
+    end
+
+    test "rejects a malformed email without creating anything" do
+      assert {:error, changeset} = Accounts.ensure_first_admin("not-an-email")
+      assert %{email: [_ | _]} = errors_on(changeset)
+      refute Repo.exists?(User)
+    end
+  end
+
   describe "inspect/2 for the User module" do
     test "does not include password" do
       refute inspect(%User{password: "123456"}) =~ "password: \"123456\""

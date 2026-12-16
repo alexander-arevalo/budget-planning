@@ -23,6 +23,14 @@ end
 config :budget_planning_app, BudgetPlanningAppWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+# The owner's email. On a database with no admin yet, the app makes this
+# account an approved admin at boot (creating it if needed) — the only way a
+# fresh installation gets its first admin. Ignored once any admin exists.
+# See BudgetPlanningApp.AdminBootstrap. Not read in tests.
+if config_env() != :test do
+  config :budget_planning_app, :admin_email, System.get_env("ADMIN_EMAIL")
+end
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :budget_planning_app, BudgetPlanningAppWeb.Endpoint,

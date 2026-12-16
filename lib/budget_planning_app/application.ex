@@ -13,6 +13,10 @@ defmodule BudgetPlanningApp.Application do
       {DNSCluster,
        query: Application.get_env(:budget_planning_app, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: BudgetPlanningApp.PubSub},
+      # One-shot: give a fresh database its first admin from ADMIN_EMAIL.
+      # Temporary (Task's default), so a failure is logged and never stops
+      # the app; after PubSub because seeding categories broadcasts.
+      {Task, &BudgetPlanningApp.AdminBootstrap.run/0},
       # Start a worker by calling: BudgetPlanningApp.Worker.start_link(arg)
       # {BudgetPlanningApp.Worker, arg},
       # Start to serve requests, typically the last entry
