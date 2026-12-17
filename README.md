@@ -55,9 +55,14 @@ mix precommit   # compile --warnings-as-errors, deps.unlock --unused, format, te
 
 The [`Dockerfile`](Dockerfile) builds a production release. It expects
 `DATABASE_URL`, `SECRET_KEY_BASE`, and `PHX_HOST` as environment variables
-(see [`config/runtime.exs`](config/runtime.exs)); migrations run on boot via
-[`lib/budget_planning_app/release.ex`](lib/budget_planning_app/release.ex).
-For a non-Docker deployment, see the
+(see [`config/runtime.exs`](config/runtime.exs)). Migrations don't run on
+boot: run `bin/migrate` in the release (it calls
+[`lib/budget_planning_app/release.ex`](lib/budget_planning_app/release.ex)).
+The database connection uses SSL unless `DATABASE_SSL=false`.
+
+The production setup on an Oracle Cloud VM (Docker Compose, Caddy, nightly
+backups, CI that builds and deploys the arm64 image) is in
+[`deploy/README.md`](deploy/README.md). For a non-Docker deployment, see the
 [Phoenix deployment guides](https://phoenix.hexdocs.pm/deployment.html).
 
 Production also needs `SENDGRID_API_KEY` and `MAILER_FROM_EMAIL` (sign-in links

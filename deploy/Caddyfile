@@ -1,0 +1,6 @@
+# Caddy gets and renews the HTTPS certificate for PHX_HOST by itself once
+# your domain's A record points at the VM and ports 80/443 are open.
+{$PHX_HOST} {
+	encode zstd gzip
+	reverse_proxy app:4000
+}
