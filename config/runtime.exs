@@ -58,8 +58,13 @@ if config_env() == :prod do
 
   maybe_ipv6 = if System.get_env("ECTO_IPV6") in ~w(true 1), do: [:inet6], else: []
 
+  # Hosted databases usually require SSL, so it stays on by default. Set
+  # DATABASE_SSL=false when Postgres runs next to the app on a private Docker
+  # network (see deploy/compose.yaml), where the server has no certificate.
+  database_ssl = System.get_env("DATABASE_SSL", "true") not in ~w(false 0)
+
   config :budget_planning_app, BudgetPlanningApp.Repo,
-    ssl: true,
+    ssl: database_ssl,
     url: database_url,
     pool_size: String.to_integer(System.get_env("POOL_SIZE") || "10"),
     # For machines with several cores, consider starting multiple pools of `pool_size`

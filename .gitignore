@@ -36,3 +36,6 @@ budget_planning_app-*.tar
 npm-debug.log
 /assets/node_modules/
 
+
+# Real secrets for the Oracle VM live only on the VM
+/deploy/.env

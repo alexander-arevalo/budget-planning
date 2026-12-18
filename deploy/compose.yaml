@@ -1,0 +1,65 @@
+# Production stack for the Oracle VM. Lives in /opt/budget-app next to its
+# .env file (copy .env.example to .env and fill it in). Compose reads .env
+# automatically for the ${...} values below, and each service gets only the
+# variables it needs. See README.md in this folder.
+name: budget-app
+
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    volumes:
+      # Postgres 18+ images keep data under /var/lib/postgresql.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # No ports: Postgres is reachable only on the private Compose network.
+
+  app:
+    # The deploy job sets APP_TAG to the commit it built; by hand you get :main.
+    image: ghcr.io/alexander-arevalo/budget-planning:${APP_TAG:-main}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ecto://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db/${POSTGRES_DB}
+      # Postgres in the db container has no TLS certificate.
+      DATABASE_SSL: "false"
+      POOL_SIZE: ${POOL_SIZE:-5}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?set SECRET_KEY_BASE in .env}
+      PHX_HOST: ${PHX_HOST:?set PHX_HOST in .env}
+      PORT: "4000"
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY:?set SENDGRID_API_KEY in .env}
+      MAILER_FROM_EMAIL: ${MAILER_FROM_EMAIL:?set MAILER_FROM_EMAIL in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+    # No ports: only Caddy talks to the app, on port 4000 inside the network.
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      PHX_HOST: ${PHX_HOST}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Holds the TLS certificates. Keep it; it is not a cache.
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+
+volumes:
+  pgdata: {}
+  caddy_data: {}
+  caddy_config: {}
